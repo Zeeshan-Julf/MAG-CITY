@@ -10,7 +10,7 @@ export interface BrochurePage {
 export const WHATSAPP_NUMBER = '971556401662';
 export const PHONE_LINK = 'tel:+971556401662';
 export const WHATSAPP_PREFILLED_MESSAGE =
-  "Hi, I'm interested in this studio in Meydan. May I know if it's still available?";
+  "Hi, I'm interested in this studio in MAG City, Meydan. May I know if it's still available?";
 
 export const WHATSAPP_URL = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(
   WHATSAPP_PREFILLED_MESSAGE

@@ -50,7 +50,7 @@ export function WhatsAppConfirmModal({
   }
 
   const handleConfirmClick = () => {
-    trackMagEventOnce('MAG_QualifiedIntent');
+    trackMagEventOnce('MAG_WhatsAppConfirm');
   };
 
   return (

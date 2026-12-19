@@ -2,7 +2,7 @@ export type MagCustomEvent =
   | 'MAG_PageView'
   | 'MAG_Brochure50Percent'
   | 'MAG_Brochure100Percent'
-  | 'MAG_QualifiedIntent'
+  | 'MAG_WhatsAppConfirm'
   | 'MAG_CallNow';
 
 declare global {
@@ -13,6 +13,8 @@ declare global {
   }
 }
 
+const localFiredEvents = new Set<MagCustomEvent>();
+
 function getFiredSet(): Set<MagCustomEvent> {
   if (!window.__MAG_EVENTS_FIRED__) {
     window.__MAG_EVENTS_FIRED__ = new Set<MagCustomEvent>();
@@ -21,18 +23,20 @@ function getFiredSet(): Set<MagCustomEvent> {
 }
 
 /**
- * Fires each custom MAG_ Meta Pixel event at most once per page visit.
+ * Fires each custom MAG_ Meta Pixel event at most once per page load.
+ * Backed by a persistent in-memory registry that resets only on refresh.
  * Sends no personal information parameters and never throws if blocked.
  */
 export function trackMagEventOnce(eventName: MagCustomEvent): void {
   if (typeof window === 'undefined') {
     return;
   }
-  const fired = getFiredSet();
-  if (fired.has(eventName)) {
+  const windowFired = getFiredSet();
+  if (localFiredEvents.has(eventName) || windowFired.has(eventName)) {
     return;
   }
-  fired.add(eventName);
+  localFiredEvents.add(eventName);
+  windowFired.add(eventName);
 
   try {
     if (typeof window.fbq === 'function') {
