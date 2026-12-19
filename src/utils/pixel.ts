@@ -3,6 +3,7 @@ export type MagCustomEvent =
   | 'MAG_Brochure50Percent'
   | 'MAG_Brochure100Percent'
   | 'MAG_WhatsAppConfirm'
+  | 'MAG_ViewChargesClick'
   | 'MAG_CallNow';
 
 declare global {

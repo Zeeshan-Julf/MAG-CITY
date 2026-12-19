@@ -27,6 +27,8 @@ export default function App() {
   });
 
   const handleViewCharges = useCallback(() => {
+    trackMagEventOnce('MAG_ViewChargesClick');
+
     const target = document.getElementById(COST_BREAKDOWN_ID);
     if (!target) {
       return;
@@ -35,11 +37,13 @@ export default function App() {
     beginProgrammaticScroll();
 
     const headerHeight = headerRef.current
-      ? headerRef.current.getBoundingClientRect().height
+      ? Math.round(headerRef.current.getBoundingClientRect().height)
       : 0;
     const targetTop = Math.max(
       0,
-      target.getBoundingClientRect().top + window.scrollY - headerHeight
+      Math.round(
+        target.getBoundingClientRect().top + window.scrollY - headerHeight
+      )
     );
 
     window.scrollTo({
