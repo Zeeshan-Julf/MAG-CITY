@@ -1,0 +1,6 @@
+{
+  "name": "MAG City, Meydan — Studio Rental",
+  "description": "Upgraded studio apartment for rent in MAG City, Meydan, Dubai. View property brochure, rental cost breakdown, and contact our team via WhatsApp or phone.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
