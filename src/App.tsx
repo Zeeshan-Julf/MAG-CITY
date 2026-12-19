@@ -13,6 +13,7 @@ import {trackMagEventOnce} from './utils/pixel';
 export default function App() {
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const headerRef = useRef<HTMLElement | null>(null);
+  const callNowButtonRef = useRef<HTMLAnchorElement | null>(null);
   const imageRefs = useRef<(HTMLImageElement | null)[]>([]);
 
   useEffect(() => {
@@ -22,6 +23,7 @@ export default function App() {
   const {beginProgrammaticScroll} = useBrochureProgress({
     imageRefs,
     headerRef,
+    callNowButtonRef,
     totalImages: BROCHURE_PAGES.length,
     paused: isConfirmOpen,
   });
@@ -117,6 +119,7 @@ export default function App() {
               directly with our team.
             </p>
             <a
+              ref={callNowButtonRef}
               href={PHONE_LINK}
               onClick={handleCallNowClick}
               className="mt-6 flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-lg bg-[#59168B] px-6 py-3.5 text-[16px] font-semibold text-white transition-colors duration-150 hover:bg-[#4A1175] active:bg-[#3C0D60] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#59168B] whitespace-nowrap"

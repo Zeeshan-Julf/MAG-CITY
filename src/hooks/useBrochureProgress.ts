@@ -4,8 +4,8 @@ import {trackMagEventOnce} from '../utils/pixel';
 type Interval = [number, number];
 
 const MERGE_EPSILON = 0.002;
-const COMPLETE_THRESHOLD = 0.985;
 const HALF_THRESHOLD = 0.5;
+const COMPLETE_THRESHOLD = 0.98;
 const SCROLL_KEYS = new Set([
   'ArrowDown',
   'ArrowUp',
@@ -59,18 +59,25 @@ function getIntervalCoverage(intervals: Interval[]): number {
 interface UseBrochureProgressOptions {
   imageRefs: React.MutableRefObject<(HTMLImageElement | null)[]>;
   headerRef: React.RefObject<HTMLElement | null>;
+  callNowButtonRef: React.RefObject<HTMLAnchorElement | null>;
   totalImages: number;
   paused: boolean;
 }
 
 /**
- * Tracks cumulative, uniquely viewed brochure content during natural scrolling.
- * Excludes sticky navigation, final Call Now CTA, and programmatic scrolling
- * triggered by "View Charges".
+ * Tracks cumulative, uniquely viewed brochure content during manual scrolling.
+ * - Excludes sticky navigation, final Call Now section, and programmatic
+ *   scrolling triggered by "View Charges".
+ * - Uses normalized [0, 1] intervals per brochure image so progress stays
+ *   accurate across lazy loading, window resizes, and orientation changes.
+ * - MAG_Brochure50Percent requires manual scroll + >= 50% unique coverage.
+ * - MAG_Brochure100Percent requires manual scroll + >= 98% unique coverage
+ *   AND the full Call Now button visible within the viewport.
  */
 export function useBrochureProgress({
   imageRefs,
   headerRef,
+  callNowButtonRef,
   totalImages,
   paused,
 }: UseBrochureProgressOptions) {
@@ -78,7 +85,11 @@ export function useBrochureProgress({
     Array.from({length: totalImages}, () => [])
   );
   const isProgrammaticRef = useRef(false);
-  const awaitingNaturalScrollRef = useRef(false);
+  const awaitingManualScrollRef = useRef(false);
+  const hasManuallyScrolledRef = useRef(false);
+  const lastScrollYRef = useRef(
+    typeof window !== 'undefined' ? window.scrollY : 0
+  );
   const settleTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const pausedRef = useRef(paused);
@@ -94,64 +105,91 @@ export function useBrochureProgress({
     }
   }, []);
 
-  const recordVisibleBand = useCallback(() => {
-    if (
-      pausedRef.current ||
-      isProgrammaticRef.current ||
-      awaitingNaturalScrollRef.current
-    ) {
-      return;
-    }
+  const evaluateMilestones = useCallback(
+    (headerBottom: number, viewportBottom: number) => {
+      if (!hasManuallyScrolledRef.current) {
+        return;
+      }
 
-    const headerBottom = headerRef.current
-      ? Math.max(0, headerRef.current.getBoundingClientRect().bottom)
-      : 0;
-    const viewportBottom = window.innerHeight;
-    if (viewportBottom <= headerBottom) {
-      return;
-    }
+      const intervalsList = viewedIntervalsRef.current;
+      let totalCoverage = 0;
+      for (let i = 0; i < totalImages; i++) {
+        totalCoverage += getIntervalCoverage(intervalsList[i]);
+      }
 
-    const intervalsList = viewedIntervalsRef.current;
-    let totalCoverage = 0;
+      const ratio = totalCoverage / totalImages;
+      if (ratio >= HALF_THRESHOLD) {
+        trackMagEventOnce('MAG_Brochure50Percent');
+      }
 
-    for (let i = 0; i < totalImages; i++) {
-      const img = imageRefs.current[i];
-      if (img) {
-        const rect = img.getBoundingClientRect();
-        if (rect.height > 0) {
-          const visTop = Math.max(rect.top, headerBottom);
-          const visBottom = Math.min(rect.bottom, viewportBottom);
-          if (visBottom > visTop) {
-            const startFrac = (visTop - rect.top) / rect.height;
-            const endFrac = (visBottom - rect.top) / rect.height;
-            mergeInterval(intervalsList[i], startFrac, endFrac);
-          }
+      if (ratio >= COMPLETE_THRESHOLD) {
+        const btnRect = callNowButtonRef.current?.getBoundingClientRect();
+        const isCallNowFullyVisible = Boolean(
+          btnRect &&
+            btnRect.height > 0 &&
+            btnRect.top >= headerBottom &&
+            btnRect.bottom <= viewportBottom
+        );
+
+        if (isCallNowFullyVisible) {
+          trackMagEventOnce('MAG_Brochure100Percent');
         }
       }
-      totalCoverage += getIntervalCoverage(intervalsList[i]);
-    }
+    },
+    [callNowButtonRef, totalImages]
+  );
 
-    const ratio = totalCoverage / totalImages;
-    if (ratio >= HALF_THRESHOLD) {
-      trackMagEventOnce('MAG_Brochure50Percent');
-    }
+  const recordVisibleBand = useCallback(
+    (allowMilestoneCheck: boolean) => {
+      if (
+        pausedRef.current ||
+        isProgrammaticRef.current ||
+        awaitingManualScrollRef.current
+      ) {
+        return;
+      }
 
-    const lastImageIntervals = intervalsList[totalImages - 1];
-    const reachedFinalBottom = lastImageIntervals.some(
-      ([, end]) => end >= COMPLETE_THRESHOLD
-    );
+      const headerBottom = headerRef.current
+        ? Math.max(0, headerRef.current.getBoundingClientRect().bottom)
+        : 0;
+      const viewportBottom = window.innerHeight;
+      if (viewportBottom <= headerBottom) {
+        return;
+      }
 
-    if (ratio >= COMPLETE_THRESHOLD && reachedFinalBottom) {
-      trackMagEventOnce('MAG_Brochure100Percent');
-    }
-  }, [headerRef, imageRefs, totalImages]);
+      const intervalsList = viewedIntervalsRef.current;
+      for (let i = 0; i < totalImages; i++) {
+        const img = imageRefs.current[i];
+        if (!img) {
+          continue;
+        }
+        const rect = img.getBoundingClientRect();
+        if (rect.height <= 0) {
+          continue;
+        }
+        const visTop = Math.max(rect.top, headerBottom);
+        const visBottom = Math.min(rect.bottom, viewportBottom);
+        if (visBottom > visTop) {
+          const startFrac = (visTop - rect.top) / rect.height;
+          const endFrac = (visBottom - rect.top) / rect.height;
+          mergeInterval(intervalsList[i], startFrac, endFrac);
+        }
+      }
+
+      if (allowMilestoneCheck) {
+        evaluateMilestones(headerBottom, viewportBottom);
+      }
+    },
+    [evaluateMilestones, headerRef, imageRefs, totalImages]
+  );
 
   const scheduleSettleCheck = useCallback(() => {
     clearSettleTimer();
     settleTimerRef.current = window.setTimeout(() => {
       isProgrammaticRef.current = false;
+      lastScrollYRef.current = window.scrollY;
       settleTimerRef.current = null;
-    }, 260);
+    }, 280);
   }, [clearSettleTimer]);
 
   const beginProgrammaticScroll = useCallback(() => {
@@ -160,7 +198,7 @@ export function useBrochureProgress({
       rafRef.current = null;
     }
     isProgrammaticRef.current = true;
-    awaitingNaturalScrollRef.current = true;
+    awaitingManualScrollRef.current = true;
     scheduleSettleCheck();
   }, [scheduleSettleCheck]);
 
@@ -172,62 +210,110 @@ export function useBrochureProgress({
       );
     };
 
-    const resumeNaturalTracking = (target?: EventTarget | null) => {
+    const isScrollbarPointerDown = (event: PointerEvent): boolean => {
+      return (
+        event.clientX >= document.documentElement.clientWidth ||
+        event.clientY >= document.documentElement.clientHeight
+      );
+    };
+
+    const markManualScrollIntent = (target?: EventTarget | null) => {
       if (pausedRef.current) return;
       if (target && isProgrammaticNavTarget(target)) return;
-      if (isProgrammaticRef.current || awaitingNaturalScrollRef.current) {
+
+      hasManuallyScrolledRef.current = true;
+      if (isProgrammaticRef.current || awaitingManualScrollRef.current) {
         clearSettleTimer();
         isProgrammaticRef.current = false;
-        awaitingNaturalScrollRef.current = false;
+        awaitingManualScrollRef.current = false;
       }
     };
 
-    const handleWheel = () => resumeNaturalTracking();
-    const handleTouchMove = (e: TouchEvent) => resumeNaturalTracking(e.target);
-    const handleTouchStart = (e: TouchEvent) => resumeNaturalTracking(e.target);
-    const handlePointerDown = (e: PointerEvent) =>
-      resumeNaturalTracking(e.target);
+    const handleWheel = (e: WheelEvent) => {
+      if (e.deltaY !== 0 || e.deltaX !== 0) {
+        markManualScrollIntent(e.target);
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      markManualScrollIntent(e.target);
+    };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (isScrollbarPointerDown(e)) {
+        markManualScrollIntent(e.target);
+      }
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (SCROLL_KEYS.has(e.key)) {
-        resumeNaturalTracking(e.target);
+        markManualScrollIntent(e.target);
       }
+    };
+
+    const queueBandRecord = (allowMilestoneCheck: boolean) => {
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        recordVisibleBand(allowMilestoneCheck);
+      });
     };
 
     const handleScroll = () => {
+      const currentY = window.scrollY;
+      const moved = Math.abs(currentY - lastScrollYRef.current) > 0;
+      lastScrollYRef.current = currentY;
+
       if (isProgrammaticRef.current) {
         scheduleSettleCheck();
         return;
       }
-      if (pausedRef.current || awaitingNaturalScrollRef.current) {
+
+      if (pausedRef.current || awaitingManualScrollRef.current) {
         return;
       }
-      if (rafRef.current !== null) return;
-      rafRef.current = window.requestAnimationFrame(() => {
-        rafRef.current = null;
-        recordVisibleBand();
-      });
+
+      if (moved) {
+        hasManuallyScrolledRef.current = true;
+      }
+
+      queueBandRecord(hasManuallyScrolledRef.current);
+    };
+
+    const handleResizeOrOrientation = () => {
+      if (
+        pausedRef.current ||
+        isProgrammaticRef.current ||
+        awaitingManualScrollRef.current
+      ) {
+        return;
+      }
+      queueBandRecord(hasManuallyScrolledRef.current);
     };
 
     const handleScrollEnd = () => {
       if (isProgrammaticRef.current) {
         clearSettleTimer();
         isProgrammaticRef.current = false;
+        lastScrollYRef.current = window.scrollY;
       }
     };
 
-    // Record the initial naturally visible brochure area on load
+    // Seed initially visible top area without firing milestones before manual scrolling
     const initialRaf = window.requestAnimationFrame(() => {
-      recordVisibleBand();
+      recordVisibleBand(false);
     });
 
     window.addEventListener('wheel', handleWheel, {passive: true});
-    window.addEventListener('touchstart', handleTouchStart, {passive: true});
     window.addEventListener('touchmove', handleTouchMove, {passive: true});
     window.addEventListener('pointerdown', handlePointerDown, {passive: true});
     window.addEventListener('keydown', handleKeyDown, {passive: true});
     window.addEventListener('scroll', handleScroll, {passive: true});
     window.addEventListener('scrollend', handleScrollEnd, {passive: true});
-    window.addEventListener('resize', handleScroll, {passive: true});
+    window.addEventListener('resize', handleResizeOrOrientation, {passive: true});
+    window.addEventListener('orientationchange', handleResizeOrOrientation, {
+      passive: true,
+    });
 
     return () => {
       window.cancelAnimationFrame(initialRaf);
@@ -236,13 +322,16 @@ export function useBrochureProgress({
       }
       clearSettleTimer();
       window.removeEventListener('wheel', handleWheel);
-      window.removeEventListener('touchstart', handleTouchStart);
       window.removeEventListener('touchmove', handleTouchMove);
       window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('scroll', handleScroll);
       window.removeEventListener('scrollend', handleScrollEnd);
-      window.removeEventListener('resize', handleScroll);
+      window.removeEventListener('resize', handleResizeOrOrientation);
+      window.removeEventListener(
+        'orientationchange',
+        handleResizeOrOrientation
+      );
     };
   }, [clearSettleTimer, recordVisibleBand, scheduleSettleCheck]);
 
