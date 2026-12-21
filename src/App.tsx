@@ -8,10 +8,12 @@ import {
   PHONE_LINK,
 } from './data/brochure';
 import {useBrochureProgress} from './hooks/useBrochureProgress';
+import {useProgressiveReveal} from './hooks/useProgressiveReveal';
 import {trackMagEventOnce} from './utils/pixel';
 
 export default function App() {
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const {showViewCharges, showSecondaryActions} = useProgressiveReveal();
   const headerRef = useRef<HTMLElement | null>(null);
   const callNowButtonRef = useRef<HTMLAnchorElement | null>(null);
   const imageRefs = useRef<(HTMLImageElement | null)[]>([]);
@@ -70,6 +72,8 @@ export default function App() {
     <div className="min-h-screen w-full overflow-x-clip bg-white">
       <StickyNav
         ref={headerRef}
+        showViewCharges={showViewCharges}
+        showWhatsApp={showSecondaryActions}
         onViewCharges={handleViewCharges}
         onOpenWhatsAppConfirm={handleOpenConfirm}
       />
@@ -103,32 +107,34 @@ export default function App() {
           ))}
         </div>
 
-        <section
-          aria-labelledby="call-now-heading"
-          className="w-full bg-white px-4 py-10 text-center sm:px-6 sm:py-12"
-        >
-          <div className="mx-auto w-full max-w-2xl">
-            <h2
-              id="call-now-heading"
-              className="text-[24px] font-bold leading-tight tracking-tight text-[#073763] sm:text-[28px]"
-            >
-              Have Questions Before Viewing?
-            </h2>
-            <p className="mt-2.5 text-[15px] leading-relaxed text-slate-700 sm:text-[16px]">
-              Need clarification on rental charges or property details? Speak
-              directly with our team.
-            </p>
-            <a
-              ref={callNowButtonRef}
-              href={PHONE_LINK}
-              onClick={handleCallNowClick}
-              className="mt-6 flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-lg bg-[#59168B] px-6 py-3.5 text-[16px] font-semibold text-white transition-colors duration-150 hover:bg-[#4A1175] active:bg-[#3C0D60] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#59168B] whitespace-nowrap"
-            >
-              <Phone className="h-5 w-5 shrink-0" aria-hidden="true" />
-              <span>Call Now</span>
-            </a>
-          </div>
-        </section>
+        {showSecondaryActions && (
+          <section
+            aria-labelledby="call-now-heading"
+            className="w-full animate-[call-now-fade-in_450ms_cubic-bezier(0.16,1,0.3,1)_both] bg-white px-4 py-10 text-center sm:px-6 sm:py-12"
+          >
+            <div className="mx-auto w-full max-w-2xl">
+              <h2
+                id="call-now-heading"
+                className="text-[24px] font-bold leading-tight tracking-tight text-[#073763] sm:text-[28px]"
+              >
+                Have Questions Before Viewing?
+              </h2>
+              <p className="mt-2.5 text-[15px] leading-relaxed text-slate-700 sm:text-[16px]">
+                Need clarification on rental charges or property details? Speak
+                directly with our team.
+              </p>
+              <a
+                ref={callNowButtonRef}
+                href={PHONE_LINK}
+                onClick={handleCallNowClick}
+                className="mt-6 flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-lg bg-[#59168B] px-6 py-3.5 text-[16px] font-semibold text-white transition-colors duration-150 hover:bg-[#4A1175] active:bg-[#3C0D60] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#59168B] whitespace-nowrap"
+              >
+                <Phone className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <span>Call Now</span>
+              </a>
+            </div>
+          </section>
+        )}
       </main>
 
       <WhatsAppConfirmModal open={isConfirmOpen} onClose={handleCloseConfirm} />

@@ -62,7 +62,7 @@ export function WhatsAppConfirmModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="whatsapp-confirm-title"
-        aria-describedby="whatsapp-confirm-message whatsapp-confirm-note"
+        aria-describedby="whatsapp-confirm-description"
         className="relative w-full max-w-[420px] rounded-xl bg-white p-6 text-center shadow-2xl sm:p-7"
         onClick={(event) => event.stopPropagation()}
       >
@@ -79,23 +79,22 @@ export function WhatsAppConfirmModal({
           id="whatsapp-confirm-title"
           className="px-7 text-[21px] font-bold leading-snug tracking-tight text-[#073763] sm:text-[22px]"
         >
-          Before You Continue
+          Before You Contact Us
         </h2>
 
-        <p
-          id="whatsapp-confirm-message"
-          className="mt-3 text-[15px] leading-relaxed text-slate-700"
+        <div
+          id="whatsapp-confirm-description"
+          className="mt-4 space-y-3 text-[15px] leading-relaxed text-slate-700"
         >
-          Please confirm that you&apos;re familiar with the property photos,
-          rental charges, area and location.
-        </p>
-
-        <p
-          id="whatsapp-confirm-note"
-          className="mt-2.5 text-[15px] font-semibold leading-relaxed text-slate-900"
-        >
-          This is currently our only available studio in Meydan.
-        </p>
+          <p className="font-semibold text-slate-900">
+            This is our only available unit in Meydan.
+          </p>
+          <p>
+            Please review the photos, location and rental charges before
+            enquiring.
+          </p>
+          <p>Kindly enquire about this studio only.</p>
+        </div>
 
         <a
           ref={confirmRef}

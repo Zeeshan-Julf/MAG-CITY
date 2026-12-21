@@ -16,3 +16,12 @@
     overflow-x: clip;
   }
 }
+
+@keyframes call-now-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
