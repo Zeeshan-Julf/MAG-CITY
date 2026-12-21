@@ -182,10 +182,10 @@ export const BROCHURE_PAGES: BrochurePage[] = [
   },
   {
     number: 24,
-    src: '/assets/aistudio/24_5f32392e.webp',
-    width: 1440,
-    height: 960,
-    alt: 'Cost Breakdown — Yearly Rent AED 55,000, DEWA Deposit AED 2,155, Security Deposit AED 5,500, Agency Commission AED 3,000 + 5% VAT, Gas Connection AED 850',
+    src: '/assets/aistudio/MAG_Cost_Breakdown_WEBP_2fd23ba1.webp',
+    width: 1536,
+    height: 1024,
+    alt: 'Cost Breakdown — Yearly Rent AED 55,000, DEWA Deposit AED 2,155, Security Deposit AED 5,500, Agency Commission AED 3,000 + 5% VAT',
     id: COST_BREAKDOWN_ID,
   },
   {
