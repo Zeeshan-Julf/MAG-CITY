@@ -106,9 +106,10 @@ function isAtAbsoluteBottom(currentScrollY: number): boolean {
 interface UseBrochureProgressOptions {
   imageRefs: React.MutableRefObject<(HTMLImageElement | null)[]>;
   headerRef: React.RefObject<HTMLElement | null>;
-  callNowButtonRef: React.RefObject<HTMLAnchorElement | null>;
+  callNowButtonRef: React.RefObject<HTMLElement | null>;
   totalImages: number;
   paused: boolean;
+  disabled?: boolean;
 }
 
 /**
@@ -128,6 +129,7 @@ export function useBrochureProgress({
   callNowButtonRef,
   totalImages,
   paused,
+  disabled = false,
 }: UseBrochureProgressOptions) {
   const viewedIntervalsRef = useRef<Interval[][]>(
     Array.from({length: totalImages}, () => [])
@@ -144,10 +146,15 @@ export function useBrochureProgress({
   const settleTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const pausedRef = useRef(paused);
+  const disabledRef = useRef(disabled);
 
   useEffect(() => {
     pausedRef.current = paused;
   }, [paused]);
+
+  useEffect(() => {
+    disabledRef.current = disabled;
+  }, [disabled]);
 
   const clearSettleTimer = useCallback(() => {
     if (settleTimerRef.current !== null) {
@@ -193,6 +200,7 @@ export function useBrochureProgress({
   const evaluateManualScrollStep = useCallback(
     (isScrollingDown: boolean) => {
       if (
+        disabledRef.current ||
         pausedRef.current ||
         isProgrammaticRef.current ||
         awaitingManualScrollRef.current ||
@@ -264,6 +272,15 @@ export function useBrochureProgress({
   }, [scheduleSettleCheck]);
 
   useEffect(() => {
+    if (disabled) {
+      clearSettleTimer();
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      return;
+    }
+
     const isProgrammaticNavTarget = (target: EventTarget | null): boolean => {
       return (
         target instanceof Element &&
@@ -406,6 +423,7 @@ export function useBrochureProgress({
     };
   }, [
     clearSettleTimer,
+    disabled,
     evaluateManualScrollStep,
     recordVisibleBrochureSlices,
     scheduleSettleCheck,

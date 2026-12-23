@@ -22,34 +22,48 @@
       rel="stylesheet"
     />
     <script>
-      !(function (f, b, e, v, n, t, s) {
-        if (f.fbq) return;
-        n = f.fbq = function () {
-          n.callMethod
-            ? n.callMethod.apply(n, arguments)
-            : n.queue.push(arguments);
-        };
-        if (!f._fbq) f._fbq = n;
-        n.push = n;
-        n.loaded = !0;
-        n.version = '2.0';
-        n.queue = [];
-        t = b.createElement(e);
-        t.async = !0;
-        t.src = v;
-        s = b.getElementsByTagName(e)[0];
-        s.parentNode.insertBefore(t, s);
-      })(
-        window,
-        document,
-        'script',
-        'https://connect.facebook.net/en_US/fbevents.js'
-      );
-      if (!window.__MAG_PIXEL_INITIALIZED__) {
-        window.__MAG_PIXEL_INITIALIZED__ = true;
-        window.fbq('set', 'autoConfig', false, '29159766070361419');
-        window.fbq('init', '29159766070361419');
-      }
+      (function () {
+        var rejected = false;
+        try {
+          rejected =
+            window.sessionStorage.getItem('mag_city_studio_rejected') ===
+            'true';
+        } catch (e) {
+          rejected = false;
+        }
+        if (rejected) {
+          window.__MAG_PROPERTY_REJECTED__ = true;
+          return;
+        }
+        !(function (f, b, e, v, n, t, s) {
+          if (f.fbq) return;
+          n = f.fbq = function () {
+            n.callMethod
+              ? n.callMethod.apply(n, arguments)
+              : n.queue.push(arguments);
+          };
+          if (!f._fbq) f._fbq = n;
+          n.push = n;
+          n.loaded = !0;
+          n.version = '2.0';
+          n.queue = [];
+          t = b.createElement(e);
+          t.async = !0;
+          t.src = v;
+          s = b.getElementsByTagName(e)[0];
+          s.parentNode.insertBefore(t, s);
+        })(
+          window,
+          document,
+          'script',
+          'https://connect.facebook.net/en_US/fbevents.js'
+        );
+        if (!window.__MAG_PIXEL_INITIALIZED__) {
+          window.__MAG_PIXEL_INITIALIZED__ = true;
+          window.fbq('set', 'autoConfig', false, '29159766070361419');
+          window.fbq('init', '29159766070361419');
+        }
+      })();
     </script>
   </head>
   <body class="bg-white text-slate-900 antialiased">

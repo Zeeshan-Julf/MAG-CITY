@@ -1,17 +1,23 @@
 import {useEffect, useRef} from 'react';
-import {Check, X} from 'lucide-react';
-import {WHATSAPP_URL} from '../data/brochure';
+import {X} from 'lucide-react';
+import {PHONE_LINK, WHATSAPP_URL} from '../data/brochure';
 import {trackMagEventOnce} from '../utils/pixel';
+import {isPropertyRejected} from '../utils/rejection';
+
+export type ContactMethod = 'whatsapp' | 'call';
 
 interface WhatsAppConfirmModalProps {
-  open: boolean;
+  contactMethod: ContactMethod | null;
   onClose: () => void;
+  onReject: () => void;
 }
 
 export function WhatsAppConfirmModal({
-  open,
+  contactMethod,
   onClose,
+  onReject,
 }: WhatsAppConfirmModalProps) {
+  const open = contactMethod !== null;
   const confirmRef = useRef<HTMLAnchorElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
@@ -40,17 +46,25 @@ export function WhatsAppConfirmModal({
     return () => {
       window.cancelAnimationFrame(focusTimer);
       window.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = prevOverflow;
-      previousFocusRef.current?.focus();
+      if (!isPropertyRejected()) {
+        document.body.style.overflow = prevOverflow;
+        previousFocusRef.current?.focus();
+      }
     };
   }, [open, onClose]);
 
-  if (!open) {
+  if (!contactMethod) {
     return null;
   }
 
+  const targetHref = contactMethod === 'call' ? PHONE_LINK : WHATSAPP_URL;
+
   const handleConfirmClick = () => {
-    trackMagEventOnce('MAG_WhatsAppConfirm');
+    if (contactMethod === 'call') {
+      trackMagEventOnce('MAG_CallNow');
+    } else {
+      trackMagEventOnce('MAG_WhatsAppConfirm');
+    }
   };
 
   return (
@@ -61,8 +75,8 @@ export function WhatsAppConfirmModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-labelledby="whatsapp-confirm-title"
-        aria-describedby="whatsapp-confirm-description"
+        aria-labelledby="contact-confirm-title"
+        aria-describedby="contact-confirm-message"
         className="relative w-full max-w-[420px] rounded-xl bg-white p-6 text-center shadow-2xl sm:p-7"
         onClick={(event) => event.stopPropagation()}
       >
@@ -76,35 +90,41 @@ export function WhatsAppConfirmModal({
         </button>
 
         <h2
-          id="whatsapp-confirm-title"
+          id="contact-confirm-title"
           className="px-7 text-[21px] font-bold leading-snug tracking-tight text-[#073763] sm:text-[22px]"
         >
           Before You Contact Us
         </h2>
 
-        <div
-          id="whatsapp-confirm-description"
-          className="mt-4 space-y-3 text-[15px] leading-relaxed text-slate-700"
+        <p
+          id="contact-confirm-message"
+          className="mt-3.5 text-[15px] leading-relaxed text-slate-700"
         >
-          <p className="font-semibold text-slate-900">
-            This is our only available unit in Meydan.
-          </p>
-          <p>
-            Please review the photos, location and rental charges before
-            enquiring.
-          </p>
-          <p>Kindly enquire about this studio only.</p>
-        </div>
+          We have only <strong className="font-bold">this studio</strong>{' '}
+          available in <strong className="font-bold">Meydan</strong>.
+          <br />
+          Kindly enquire about{' '}
+          <strong className="font-bold">this studio</strong> only.
+        </p>
 
-        <a
-          ref={confirmRef}
-          href={WHATSAPP_URL}
-          onClick={handleConfirmClick}
-          className="mt-6 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-[#15803D] px-4 py-3 text-[14px] font-semibold text-white transition-colors duration-150 hover:bg-[#166534] active:bg-[#14532D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#15803D] sm:px-5 sm:text-[15px]"
-        >
-          <Check className="h-5 w-5 shrink-0 stroke-[2.5]" aria-hidden="true" />
-          <span>Yes, I&apos;m Interested in This Studio</span>
-        </a>
+        <div className="mt-6 flex flex-col gap-3">
+          <a
+            ref={confirmRef}
+            href={targetHref}
+            onClick={handleConfirmClick}
+            className="flex min-h-[48px] w-full items-center justify-center rounded-lg bg-[#15803D] px-4 py-3 text-[15px] font-semibold text-white transition-colors duration-150 hover:bg-[#166534] active:bg-[#14532D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#15803D]"
+          >
+            Yes, I&apos;m Interested in This Studio
+          </a>
+
+          <button
+            type="button"
+            onClick={onReject}
+            className="flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-lg bg-[#B91C1C] px-4 py-3 text-[15px] font-semibold text-white transition-colors duration-150 hover:bg-[#991B1B] active:bg-[#7F1D1D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B91C1C]"
+          >
+            No, I&apos;m Looking for Something Else
+          </button>
+        </div>
       </div>
     </div>
   );

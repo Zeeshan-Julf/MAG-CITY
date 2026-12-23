@@ -1,36 +1,87 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {Phone} from 'lucide-react';
+import {RejectedExitScreen} from './components/RejectedExitScreen';
 import {StickyNav} from './components/StickyNav';
-import {WhatsAppConfirmModal} from './components/WhatsAppConfirmModal';
 import {
-  BROCHURE_PAGES,
-  COST_BREAKDOWN_ID,
-  PHONE_LINK,
-} from './data/brochure';
+  type ContactMethod,
+  WhatsAppConfirmModal,
+} from './components/WhatsAppConfirmModal';
+import {BROCHURE_PAGES, COST_BREAKDOWN_ID} from './data/brochure';
 import {useBrochureProgress} from './hooks/useBrochureProgress';
 import {useProgressiveReveal} from './hooks/useProgressiveReveal';
 import {trackMagEventOnce} from './utils/pixel';
+import {isPropertyRejected, markPropertyRejected} from './utils/rejection';
 
 export default function App() {
-  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
-  const {showViewCharges, showSecondaryActions} = useProgressiveReveal();
+  const [isRejected, setIsRejected] = useState<boolean>(() =>
+    isPropertyRejected()
+  );
+  const [pendingContact, setPendingContact] = useState<ContactMethod | null>(
+    null
+  );
+  const {showViewCharges, showWhatsApp, showCallNow} =
+    useProgressiveReveal(isRejected);
   const headerRef = useRef<HTMLElement | null>(null);
-  const callNowButtonRef = useRef<HTMLAnchorElement | null>(null);
+  const callNowButtonRef = useRef<HTMLButtonElement | null>(null);
   const imageRefs = useRef<(HTMLImageElement | null)[]>([]);
 
   useEffect(() => {
+    if (isRejected) {
+      return;
+    }
     trackMagEventOnce('MAG_PageView');
-  }, []);
+  }, [isRejected]);
+
+  useEffect(() => {
+    if (!isRejected) {
+      return;
+    }
+
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    window.scrollTo(0, 0);
+
+    try {
+      window.history.replaceState({magRejected: true}, '');
+      window.history.pushState({magRejected: true}, '');
+    } catch {
+      // Ignore history API restrictions.
+    }
+
+    const handlePopState = () => {
+      try {
+        window.history.pushState({magRejected: true}, '');
+      } catch {
+        // Ignore history API restrictions.
+      }
+      setIsRejected(true);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+    };
+  }, [isRejected]);
 
   const {beginProgrammaticScroll} = useBrochureProgress({
     imageRefs,
     headerRef,
     callNowButtonRef,
     totalImages: BROCHURE_PAGES.length,
-    paused: isConfirmOpen,
+    paused: pendingContact !== null,
+    disabled: isRejected,
   });
 
   const handleViewCharges = useCallback(() => {
+    if (isRejected) {
+      return;
+    }
+
     trackMagEventOnce('MAG_ViewChargesClick');
 
     const target = document.getElementById(COST_BREAKDOWN_ID);
@@ -54,28 +105,44 @@ export default function App() {
       top: targetTop,
       behavior: 'smooth',
     });
-  }, [beginProgrammaticScroll]);
+  }, [beginProgrammaticScroll, isRejected]);
 
-  const handleOpenConfirm = useCallback(() => {
-    setIsConfirmOpen(true);
-  }, []);
+  const handleOpenWhatsAppConfirm = useCallback(() => {
+    if (isRejected) {
+      return;
+    }
+    setPendingContact('whatsapp');
+  }, [isRejected]);
+
+  const handleOpenCallConfirm = useCallback(() => {
+    if (isRejected) {
+      return;
+    }
+    setPendingContact('call');
+  }, [isRejected]);
 
   const handleCloseConfirm = useCallback(() => {
-    setIsConfirmOpen(false);
+    setPendingContact(null);
   }, []);
 
-  const handleCallNowClick = useCallback(() => {
-    trackMagEventOnce('MAG_CallNow');
+  const handleRejectProperty = useCallback(() => {
+    markPropertyRejected();
+    setPendingContact(null);
+    setIsRejected(true);
   }, []);
+
+  if (isRejected) {
+    return <RejectedExitScreen />;
+  }
 
   return (
     <div className="min-h-screen w-full overflow-x-clip bg-white">
       <StickyNav
         ref={headerRef}
         showViewCharges={showViewCharges}
-        showWhatsApp={showSecondaryActions}
+        showWhatsApp={showWhatsApp}
         onViewCharges={handleViewCharges}
-        onOpenWhatsAppConfirm={handleOpenConfirm}
+        onOpenWhatsAppConfirm={handleOpenWhatsAppConfirm}
       />
 
       <main className="w-full bg-white">
@@ -107,7 +174,7 @@ export default function App() {
           ))}
         </div>
 
-        {showSecondaryActions && (
+        {showCallNow && (
           <section
             aria-labelledby="call-now-heading"
             className="w-full animate-[call-now-fade-in_450ms_cubic-bezier(0.16,1,0.3,1)_both] bg-white px-4 py-10 text-center sm:px-6 sm:py-12"
@@ -123,21 +190,25 @@ export default function App() {
                 Need clarification on rental charges or property details? Speak
                 directly with our team.
               </p>
-              <a
+              <button
                 ref={callNowButtonRef}
-                href={PHONE_LINK}
-                onClick={handleCallNowClick}
-                className="mt-6 flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-lg bg-[#59168B] px-6 py-3.5 text-[16px] font-semibold text-white transition-colors duration-150 hover:bg-[#4A1175] active:bg-[#3C0D60] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#59168B] whitespace-nowrap"
+                type="button"
+                onClick={handleOpenCallConfirm}
+                className="mt-6 flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2.5 rounded-lg bg-[#59168B] px-6 py-3.5 text-[16px] font-semibold text-white transition-colors duration-150 hover:bg-[#4A1175] active:bg-[#3C0D60] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#59168B] whitespace-nowrap"
               >
                 <Phone className="h-5 w-5 shrink-0" aria-hidden="true" />
                 <span>Call Now</span>
-              </a>
+              </button>
             </div>
           </section>
         )}
       </main>
 
-      <WhatsAppConfirmModal open={isConfirmOpen} onClose={handleCloseConfirm} />
+      <WhatsAppConfirmModal
+        contactMethod={pendingContact}
+        onClose={handleCloseConfirm}
+        onReject={handleRejectProperty}
+      />
     </div>
   );
 }
