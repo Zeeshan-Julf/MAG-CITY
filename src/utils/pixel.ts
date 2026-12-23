@@ -16,6 +16,11 @@ const PROPERTY_INTEREST_TRIGGERS = new Set<MagCustomEvent>([
   'MAG_CallNow',
 ]);
 
+const SESSION_PERSISTED_EVENTS: Partial<Record<MagCustomEvent, string>> = {
+  MAG_Brochure50Percent: 'mag_brochure_50_fired',
+  MAG_Brochure100Percent: 'mag_brochure_100_fired',
+};
+
 declare global {
   interface Window {
     fbq?: (...args: unknown[]) => void;
@@ -26,6 +31,30 @@ declare global {
 }
 
 const localFiredEvents = new Set<MagCustomEvent>();
+
+export function isSessionEventFired(eventName: MagCustomEvent): boolean {
+  const key = SESSION_PERSISTED_EVENTS[eventName];
+  if (!key || typeof window === 'undefined') {
+    return false;
+  }
+  try {
+    return window.sessionStorage.getItem(key) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function markSessionEventFired(eventName: MagCustomEvent): void {
+  const key = SESSION_PERSISTED_EVENTS[eventName];
+  if (!key || typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.sessionStorage.setItem(key, 'true');
+  } catch {
+    // In-memory registry still prevents duplicate firing for this page load.
+  }
+}
 
 function getFiredSet(): Set<MagCustomEvent> {
   if (!window.__MAG_EVENTS_FIRED__) {
@@ -102,10 +131,9 @@ function sendCapiEvent(eventName: MagCustomEvent, eventId: string): void {
  * Fires each custom MAG_ event at most once per page load across both
  * Meta Pixel (browser) and Conversions API (server) with identical eventName
  * and eventId for deduplication.
+ * Brochure 50% and Brochure 100% are additionally persisted per tab session
+ * via sessionStorage so accidental refreshes never generate duplicates.
  * Immediately blocked if the visitor has rejected the property.
- * Automatically triggers MAG_PropertyInterest (OR logic, once per page load)
- * when any of MAG_ViewChargesClick, MAG_Brochure100Percent,
- * MAG_WhatsAppConfirm, or MAG_CallNow fires.
  */
 export function trackMagEventOnce(eventName: MagCustomEvent): void {
   if (typeof window === 'undefined' || isPropertyRejected()) {
@@ -113,13 +141,18 @@ export function trackMagEventOnce(eventName: MagCustomEvent): void {
   }
 
   const windowFired = getFiredSet();
-  if (localFiredEvents.has(eventName) || windowFired.has(eventName)) {
+  if (
+    localFiredEvents.has(eventName) ||
+    windowFired.has(eventName) ||
+    isSessionEventFired(eventName)
+  ) {
     return;
   }
 
   const eventId = generateEventId(eventName);
   localFiredEvents.add(eventName);
   windowFired.add(eventName);
+  markSessionEventFired(eventName);
   getEventIdMap()[eventName] = eventId;
 
   try {

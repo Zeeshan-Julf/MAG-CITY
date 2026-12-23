@@ -1,12 +1,9 @@
 import {useCallback, useEffect, useRef} from 'react';
-import {trackMagEventOnce} from '../utils/pixel';
+import {isSessionEventFired, trackMagEventOnce} from '../utils/pixel';
 
-type Interval = [number, number];
-
-const MERGE_EPSILON = 0.005;
-const HALF_THRESHOLD = 0.5;
-const COMPLETE_COVERAGE_THRESHOLD = 0.95;
-const BOTTOM_TOLERANCE_PX = 10;
+const IMAGE_13_INDEX = 12; // 0-indexed: 13th brochure image out of 25
+const TOP_RESET_TOLERANCE_PX = 20;
+const COMPLETE_SCROLL_RATIO = 0.99;
 const SCROLL_KEYS = new Set([
   'ArrowDown',
   'ArrowUp',
@@ -16,92 +13,6 @@ const SCROLL_KEYS = new Set([
   'End',
   ' ',
 ]);
-
-function clamp01(value: number): number {
-  if (value <= 0) return 0;
-  if (value >= 1) return 1;
-  return value;
-}
-
-function mergeInterval(intervals: Interval[], start: number, end: number): void {
-  const s = clamp01(start);
-  const e = clamp01(end);
-  if (e - s <= 0.001) {
-    return;
-  }
-
-  intervals.push([s, e]);
-  intervals.sort((a, b) => a[0] - b[0]);
-
-  let writeIdx = 0;
-  for (let i = 1; i < intervals.length; i++) {
-    const current = intervals[writeIdx];
-    const next = intervals[i];
-    if (next[0] <= current[1] + MERGE_EPSILON) {
-      if (next[1] > current[1]) {
-        current[1] = next[1];
-      }
-    } else {
-      writeIdx += 1;
-      intervals[writeIdx] = next;
-    }
-  }
-  intervals.length = writeIdx + 1;
-}
-
-function getIntervalCoverage(intervals: Interval[]): number {
-  let total = 0;
-  for (let i = 0; i < intervals.length; i++) {
-    total += intervals[i][1] - intervals[i][0];
-  }
-  return clamp01(total);
-}
-
-/**
- * Returns the contiguous uniquely viewed fraction starting from the very top
- * of the brochure (image 0, position 0). Stops immediately at any skipped gap.
- */
-function getContiguousTopCoverageRatio(
-  intervalsList: Interval[][],
-  totalImages: number
-): number {
-  let covered = 0;
-  for (let i = 0; i < totalImages; i++) {
-    const list = intervalsList[i];
-    if (list.length === 0 || list[0][0] > MERGE_EPSILON) {
-      break;
-    }
-    const end = list[0][1];
-    covered += clamp01(end);
-    if (end < 1 - MERGE_EPSILON) {
-      break;
-    }
-  }
-  return covered / totalImages;
-}
-
-function getUniqueCoverageRatio(
-  intervalsList: Interval[][],
-  totalImages: number
-): number {
-  let total = 0;
-  for (let i = 0; i < totalImages; i++) {
-    total += getIntervalCoverage(intervalsList[i]);
-  }
-  return total / totalImages;
-}
-
-function isAtAbsoluteBottom(currentScrollY: number): boolean {
-  const docHeight = Math.max(
-    document.documentElement.scrollHeight,
-    document.body ? document.body.scrollHeight : 0
-  );
-  const viewportHeight = window.innerHeight;
-  if (docHeight <= viewportHeight) {
-    return false;
-  }
-  return currentScrollY + viewportHeight >= docHeight - BOTTOM_TOLERANCE_PX;
-}
 
 interface UseBrochureProgressOptions {
   imageRefs: React.MutableRefObject<(HTMLImageElement | null)[]>;
@@ -113,38 +24,39 @@ interface UseBrochureProgressOptions {
 }
 
 /**
- * Tracks strict manual brochure scroll milestones:
- * - MAG_Brochure50Percent: manual downward scroll reaching >= 50% contiguous
- *   brochure coverage from the top without skipping earlier sections.
- * - MAG_Brochure100Percent: MAG_Brochure50Percent already fired, >= 95%
- *   unique manual brochure coverage (excluding skipped sections), manual
- *   downward scrolling, and arrival at the absolute bottom of the webpage
- *   (including the final Call Now section).
- * - Excludes upward scrolling for triggers, programmatic scrolling, repeated
- *   scroll distance accumulation, layout shifts, image loads, and resizes.
+ * Tracks session-deduplicated manual downward brochure scrolling journeys:
+ * - MAG_Brochure50Percent: manual downward journey starting from the top of
+ *   the brochure passing the bottom edge of the 13th image (index 12).
+ * - MAG_Brochure100Percent: MAG_Brochure50Percent already fired in this tab
+ *   session AND visitor reaches >= 99% of actual scrollable height
+ *   (scrollY / (scrollHeight - innerHeight)) via downward scroll in a valid
+ *   uninterrupted manual journey.
+ * - Clicking View Charges immediately invalidates the active journey and
+ *   resets incomplete progress; visitor must return to the top to start a
+ *   fresh manual downward journey.
+ * - Already-fired session events in sessionStorage are never reset.
  */
 export function useBrochureProgress({
   imageRefs,
-  headerRef,
-  callNowButtonRef,
-  totalImages,
   paused,
   disabled = false,
 }: UseBrochureProgressOptions) {
-  const viewedIntervalsRef = useRef<Interval[][]>(
-    Array.from({length: totalImages}, () => [])
-  );
   const isProgrammaticRef = useRef(false);
-  const awaitingManualScrollRef = useRef(false);
+  const journeyActiveRef = useRef(false);
   const hasManualGestureRef = useRef(false);
-  const hasFired50Ref = useRef(false);
-  const hasFired100Ref = useRef(false);
+  const hasFired50Ref = useRef<boolean>(
+    isSessionEventFired('MAG_Brochure50Percent')
+  );
+  const hasFired100Ref = useRef<boolean>(
+    isSessionEventFired('MAG_Brochure100Percent')
+  );
   const prevScrollYRef = useRef(
     typeof window !== 'undefined' ? window.scrollY : 0
   );
-  const pendingDownwardRef = useRef(false);
+  const maxJourneyYRef = useRef(0);
   const settleTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
+  const pendingScrollRef = useRef<{isDown: boolean; y: number} | null>(null);
   const pausedRef = useRef(paused);
   const disabledRef = useRef(disabled);
 
@@ -163,90 +75,88 @@ export function useBrochureProgress({
     }
   }, []);
 
-  const recordVisibleBrochureSlices = useCallback((): {
-    headerBottom: number;
-    viewportBottom: number;
-  } | null => {
-    const headerBottom = headerRef.current
-      ? Math.max(0, headerRef.current.getBoundingClientRect().bottom)
-      : 0;
-    const viewportBottom = window.innerHeight;
-    if (viewportBottom <= headerBottom) {
-      return null;
-    }
+  const invalidateJourney = useCallback(() => {
+    journeyActiveRef.current = false;
+    maxJourneyYRef.current = 0;
+    pendingScrollRef.current = null;
+  }, []);
 
-    const intervalsList = viewedIntervalsRef.current;
-    for (let i = 0; i < totalImages; i++) {
-      const img = imageRefs.current[i];
-      if (!img) {
-        continue;
-      }
-      const rect = img.getBoundingClientRect();
-      if (rect.height <= 0) {
-        continue;
-      }
-      const visTop = Math.max(rect.top, headerBottom);
-      const visBottom = Math.min(rect.bottom, viewportBottom);
-      if (visBottom > visTop) {
-        const startFrac = (visTop - rect.top) / rect.height;
-        const endFrac = (visBottom - rect.top) / rect.height;
-        mergeInterval(intervalsList[i], startFrac, endFrac);
-      }
-    }
-
-    return {headerBottom, viewportBottom};
-  }, [headerRef, imageRefs, totalImages]);
-
-  const evaluateManualScrollStep = useCallback(
-    (isScrollingDown: boolean) => {
+  const evaluateScroll = useCallback(
+    (currentY: number, isScrollingDown: boolean) => {
       if (
         disabledRef.current ||
         pausedRef.current ||
         isProgrammaticRef.current ||
-        awaitingManualScrollRef.current ||
         !hasManualGestureRef.current
       ) {
         return;
       }
 
-      const bounds = recordVisibleBrochureSlices();
-      if (!bounds || !isScrollingDown) {
+      // Returning manually to the top of the brochure starts a fresh journey.
+      if (currentY <= TOP_RESET_TOLERANCE_PX) {
+        journeyActiveRef.current = true;
+        maxJourneyYRef.current = currentY;
         return;
       }
 
-      const intervalsList = viewedIntervalsRef.current;
-
-      if (!hasFired50Ref.current) {
-        const contiguousRatio = getContiguousTopCoverageRatio(
-          intervalsList,
-          totalImages
-        );
-        if (contiguousRatio >= HALF_THRESHOLD) {
-          hasFired50Ref.current = true;
-          trackMagEventOnce('MAG_Brochure50Percent');
-        }
+      if (!journeyActiveRef.current) {
+        return;
       }
 
-      if (hasFired50Ref.current && !hasFired100Ref.current) {
-        const uniqueRatio = getUniqueCoverageRatio(intervalsList, totalImages);
-        if (uniqueRatio >= COMPLETE_COVERAGE_THRESHOLD) {
-          const atBottom = isAtAbsoluteBottom(window.scrollY);
-          const btnRect = callNowButtonRef.current?.getBoundingClientRect();
-          const callNowInView = Boolean(
-            btnRect &&
-              btnRect.height > 0 &&
-              btnRect.top >= bounds.headerBottom &&
-              btnRect.bottom <= bounds.viewportBottom + BOTTOM_TOLERANCE_PX
-          );
+      // Detect abrupt non-sequential jumps (e.g. End key / scrollbar teleport).
+      const maxSingleStepPx = Math.max(window.innerHeight * 1.5, 900);
+      if (isScrollingDown && currentY - maxJourneyYRef.current > maxSingleStepPx) {
+        invalidateJourney();
+        return;
+      }
 
-          if (atBottom && callNowInView) {
-            hasFired100Ref.current = true;
-            trackMagEventOnce('MAG_Brochure100Percent');
+      if (currentY > maxJourneyYRef.current) {
+        maxJourneyYRef.current = currentY;
+      }
+
+      // Never trigger either brochure event while scrolling upward.
+      if (!isScrollingDown) {
+        return;
+      }
+
+      // Sync session flags in case another code path persisted them.
+      if (!hasFired50Ref.current && isSessionEventFired('MAG_Brochure50Percent')) {
+        hasFired50Ref.current = true;
+      }
+      if (
+        !hasFired100Ref.current &&
+        isSessionEventFired('MAG_Brochure100Percent')
+      ) {
+        hasFired100Ref.current = true;
+      }
+
+      // 1. MAG_Brochure50Percent: bottom edge of 13th brochure image passed.
+      if (!hasFired50Ref.current) {
+        const img13 = imageRefs.current[IMAGE_13_INDEX];
+        if (img13) {
+          const rect13 = img13.getBoundingClientRect();
+          if (rect13.height > 0 && rect13.bottom <= window.innerHeight) {
+            hasFired50Ref.current = true;
+            trackMagEventOnce('MAG_Brochure50Percent');
           }
         }
       }
+
+      // 2. MAG_Brochure100Percent: requires Brochure 50% fired in this session
+      //    AND >= 99% of actual scrollable height (excluding viewport height).
+      if (hasFired50Ref.current && !hasFired100Ref.current) {
+        const docHeight = Math.max(
+          document.documentElement.scrollHeight,
+          document.body ? document.body.scrollHeight : 0
+        );
+        const maxScrollable = docHeight - window.innerHeight;
+        if (maxScrollable > 0 && currentY / maxScrollable >= COMPLETE_SCROLL_RATIO) {
+          hasFired100Ref.current = true;
+          trackMagEventOnce('MAG_Brochure100Percent');
+        }
+      }
     },
-    [callNowButtonRef, recordVisibleBrochureSlices, totalImages]
+    [imageRefs, invalidateJourney]
   );
 
   const scheduleSettleCheck = useCallback(() => {
@@ -254,7 +164,7 @@ export function useBrochureProgress({
     settleTimerRef.current = window.setTimeout(() => {
       isProgrammaticRef.current = false;
       prevScrollYRef.current = window.scrollY;
-      pendingDownwardRef.current = false;
+      pendingScrollRef.current = null;
       settleTimerRef.current = null;
     }, 280);
   }, [clearSettleTimer]);
@@ -265,11 +175,10 @@ export function useBrochureProgress({
       rafRef.current = null;
     }
     isProgrammaticRef.current = true;
-    awaitingManualScrollRef.current = true;
-    pendingDownwardRef.current = false;
+    invalidateJourney();
     prevScrollYRef.current = window.scrollY;
     scheduleSettleCheck();
-  }, [scheduleSettleCheck]);
+  }, [invalidateJourney, scheduleSettleCheck]);
 
   useEffect(() => {
     if (disabled) {
@@ -280,6 +189,17 @@ export function useBrochureProgress({
       }
       return;
     }
+
+    // Only mark journey eligible on initial load if genuinely at the top
+    // (excludes browser scroll restoration landing mid-page).
+    if (window.scrollY <= TOP_RESET_TOLERANCE_PX) {
+      journeyActiveRef.current = true;
+      maxJourneyYRef.current = window.scrollY;
+    } else {
+      journeyActiveRef.current = false;
+      maxJourneyYRef.current = 0;
+    }
+    prevScrollYRef.current = window.scrollY;
 
     const isProgrammaticNavTarget = (target: EventTarget | null): boolean => {
       return (
@@ -296,16 +216,15 @@ export function useBrochureProgress({
     };
 
     const registerManualGesture = (target?: EventTarget | null) => {
-      if (pausedRef.current) return;
+      if (pausedRef.current || disabledRef.current) return;
       if (target && isProgrammaticNavTarget(target)) return;
 
       hasManualGestureRef.current = true;
-      if (isProgrammaticRef.current || awaitingManualScrollRef.current) {
+      if (isProgrammaticRef.current) {
         clearSettleTimer();
         isProgrammaticRef.current = false;
-        awaitingManualScrollRef.current = false;
         prevScrollYRef.current = window.scrollY;
-        pendingDownwardRef.current = false;
+        pendingScrollRef.current = null;
       }
     };
 
@@ -337,43 +256,39 @@ export function useBrochureProgress({
       prevScrollYRef.current = currentY;
 
       if (isProgrammaticRef.current) {
-        pendingDownwardRef.current = false;
         scheduleSettleCheck();
         return;
       }
 
-      if (
-        pausedRef.current ||
-        awaitingManualScrollRef.current ||
-        !hasManualGestureRef.current
-      ) {
-        pendingDownwardRef.current = false;
+      if (pausedRef.current || disabledRef.current || !hasManualGestureRef.current) {
         return;
       }
 
-      // Ignore zero-movement scroll events caused by layout shifts or image loads.
       if (deltaY === 0) {
         return;
       }
 
-      pendingDownwardRef.current = deltaY > 0;
+      pendingScrollRef.current = {isDown: deltaY > 0, y: currentY};
 
       if (rafRef.current !== null) {
         return;
       }
       rafRef.current = window.requestAnimationFrame(() => {
         rafRef.current = null;
-        evaluateManualScrollStep(pendingDownwardRef.current);
+        const pending = pendingScrollRef.current;
+        pendingScrollRef.current = null;
+        if (pending) {
+          evaluateScroll(pending.y, pending.isDown);
+        }
       });
     };
 
     const handleViewportChange = () => {
-      // Exclude resizing and orientation changes from qualifying scroll activity.
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
-      pendingDownwardRef.current = false;
+      pendingScrollRef.current = null;
       prevScrollYRef.current = window.scrollY;
     };
 
@@ -381,19 +296,10 @@ export function useBrochureProgress({
       if (isProgrammaticRef.current) {
         clearSettleTimer();
         isProgrammaticRef.current = false;
-        pendingDownwardRef.current = false;
+        pendingScrollRef.current = null;
         prevScrollYRef.current = window.scrollY;
       }
     };
-
-    // Seed initial top-of-brochure area only if starting at scrollY === 0.
-    // Does not trigger any milestone before genuine manual downward scrolling.
-    const initialRaf = window.requestAnimationFrame(() => {
-      if (window.scrollY === 0) {
-        recordVisibleBrochureSlices();
-      }
-      prevScrollYRef.current = window.scrollY;
-    });
 
     window.addEventListener('wheel', handleWheel, {passive: true});
     window.addEventListener('touchmove', handleTouchMove, {passive: true});
@@ -407,7 +313,6 @@ export function useBrochureProgress({
     });
 
     return () => {
-      window.cancelAnimationFrame(initialRaf);
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
       }
@@ -421,13 +326,7 @@ export function useBrochureProgress({
       window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('orientationchange', handleViewportChange);
     };
-  }, [
-    clearSettleTimer,
-    disabled,
-    evaluateManualScrollStep,
-    recordVisibleBrochureSlices,
-    scheduleSettleCheck,
-  ]);
+  }, [clearSettleTimer, disabled, evaluateScroll, scheduleSettleCheck]);
 
   return {beginProgrammaticScroll};
 }
