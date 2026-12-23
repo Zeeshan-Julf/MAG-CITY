@@ -23,20 +23,17 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 
 // Bounded server-side deduplication cache keyed by eventName:eventId
 const MAX_DEDUPE_ENTRIES = 5000;
-const processedEvents = new Set<string>();
+const completedEvents = new Set<string>();
+const inFlightEvents = new Set<string>();
 
-function rememberProcessedEvent(key: string): boolean {
-  if (processedEvents.has(key)) {
-    return false;
-  }
-  if (processedEvents.size >= MAX_DEDUPE_ENTRIES) {
-    const firstKey = processedEvents.values().next().value;
+function markCompletedEvent(key: string): void {
+  if (completedEvents.size >= MAX_DEDUPE_ENTRIES) {
+    const firstKey = completedEvents.values().next().value;
     if (firstKey !== undefined) {
-      processedEvents.delete(firstKey);
+      completedEvents.delete(firstKey);
     }
   }
-  processedEvents.add(key);
-  return true;
+  completedEvents.add(key);
 }
 
 function getClientIp(req: express.Request): string | undefined {
@@ -72,7 +69,7 @@ async function createServer() {
     }
 
     const dedupeKey = `${eventName}:${eventId}`;
-    if (!rememberProcessedEvent(dedupeKey)) {
+    if (completedEvents.has(dedupeKey) || inFlightEvents.has(dedupeKey)) {
       res.status(200).json({ok: true, deduplicated: true});
       return;
     }
@@ -82,6 +79,7 @@ async function createServer() {
     const testEventCode = process.env.META_TEST_EVENT_CODE?.trim();
 
     if (!accessToken) {
+      markCompletedEvent(dedupeKey);
       res.status(202).json({
         ok: false,
         skipped: true,
@@ -89,6 +87,8 @@ async function createServer() {
       });
       return;
     }
+
+    inFlightEvents.add(dedupeKey);
 
     const rawEventTime = body?.eventTime;
     const nowSec = Math.floor(Date.now() / 1000);
@@ -162,10 +162,13 @@ async function createServer() {
       }
 
       const result = await response.json();
+      markCompletedEvent(dedupeKey);
       res.status(200).json({ok: true, result});
     } catch (error) {
       console.error('[meta-capi] Request failed:', error);
       res.status(502).json({ok: false, error: 'Failed to reach Meta CAPI'});
+    } finally {
+      inFlightEvents.delete(dedupeKey);
     }
   });
 

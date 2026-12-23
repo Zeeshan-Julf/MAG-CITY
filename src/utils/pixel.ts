@@ -16,10 +16,27 @@ const PROPERTY_INTEREST_TRIGGERS = new Set<MagCustomEvent>([
   'MAG_CallNow',
 ]);
 
-const SESSION_PERSISTED_EVENTS: Partial<Record<MagCustomEvent, string>> = {
-  MAG_Brochure50Percent: 'mag_brochure_50_fired',
-  MAG_Brochure100Percent: 'mag_brochure_100_fired',
+const SESSION_FIRED_KEYS: Record<MagCustomEvent, string> = {
+  MAG_PageView: 'mag_event_fired_MAG_PageView',
+  MAG_Brochure50Percent: 'mag_event_fired_MAG_Brochure50Percent',
+  MAG_Brochure100Percent: 'mag_event_fired_MAG_Brochure100Percent',
+  MAG_ViewChargesClick: 'mag_event_fired_MAG_ViewChargesClick',
+  MAG_WhatsAppConfirm: 'mag_event_fired_MAG_WhatsAppConfirm',
+  MAG_CallNow: 'mag_event_fired_MAG_CallNow',
+  MAG_PropertyInterest: 'mag_event_fired_MAG_PropertyInterest',
 };
+
+const SESSION_EVENT_ID_KEYS: Record<MagCustomEvent, string> = {
+  MAG_PageView: 'mag_event_id_MAG_PageView',
+  MAG_Brochure50Percent: 'mag_event_id_MAG_Brochure50Percent',
+  MAG_Brochure100Percent: 'mag_event_id_MAG_Brochure100Percent',
+  MAG_ViewChargesClick: 'mag_event_id_MAG_ViewChargesClick',
+  MAG_WhatsAppConfirm: 'mag_event_id_MAG_WhatsAppConfirm',
+  MAG_CallNow: 'mag_event_id_MAG_CallNow',
+  MAG_PropertyInterest: 'mag_event_id_MAG_PropertyInterest',
+};
+
+const CAPI_RETRY_DELAY_MS = 1_500;
 
 declare global {
   interface Window {
@@ -33,26 +50,53 @@ declare global {
 const localFiredEvents = new Set<MagCustomEvent>();
 
 export function isSessionEventFired(eventName: MagCustomEvent): boolean {
-  const key = SESSION_PERSISTED_EVENTS[eventName];
-  if (!key || typeof window === 'undefined') {
+  if (typeof window === 'undefined') {
     return false;
   }
   try {
-    return window.sessionStorage.getItem(key) === 'true';
+    return (
+      window.sessionStorage.getItem(SESSION_FIRED_KEYS[eventName]) === 'true'
+    );
   } catch {
     return false;
   }
 }
 
-function markSessionEventFired(eventName: MagCustomEvent): void {
-  const key = SESSION_PERSISTED_EVENTS[eventName];
-  if (!key || typeof window === 'undefined') {
-    return;
-  }
+function getOrCreatePersistedEventId(eventName: MagCustomEvent): string {
+  const idKey = SESSION_EVENT_ID_KEYS[eventName];
   try {
-    window.sessionStorage.setItem(key, 'true');
+    const existing = window.sessionStorage.getItem(idKey);
+    if (existing && existing.trim().length > 0) {
+      return existing;
+    }
   } catch {
-    // In-memory registry still prevents duplicate firing for this page load.
+    // Fall through to in-memory map / new ID generation.
+  }
+
+  const memId = getEventIdMap()[eventName];
+  if (memId && memId.trim().length > 0) {
+    return memId;
+  }
+
+  const created = generateEventId(eventName);
+  try {
+    window.sessionStorage.setItem(idKey, created);
+  } catch {
+    // In-memory map still preserves the ID for this page load.
+  }
+  return created;
+}
+
+function persistEventLock(eventName: MagCustomEvent, eventId: string): void {
+  localFiredEvents.add(eventName);
+  getFiredSet().add(eventName);
+  getEventIdMap()[eventName] = eventId;
+
+  try {
+    window.sessionStorage.setItem(SESSION_EVENT_ID_KEYS[eventName], eventId);
+    window.sessionStorage.setItem(SESSION_FIRED_KEYS[eventName], 'true');
+  } catch {
+    // In-memory sets still guard against duplicates if storage is restricted.
   }
 }
 
@@ -101,9 +145,13 @@ function getCookieValue(name: string): string | undefined {
   return undefined;
 }
 
-function sendCapiEvent(eventName: MagCustomEvent, eventId: string): void {
+function sendCapiEvent(
+  eventName: MagCustomEvent,
+  eventId: string,
+  allowRetry: boolean
+): void {
   try {
-    if (typeof fetch !== 'function') {
+    if (typeof fetch !== 'function' || isPropertyRejected()) {
       return;
     }
     const payload = {
@@ -119,41 +167,51 @@ function sendCapiEvent(eventName: MagCustomEvent, eventId: string): void {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(payload),
       keepalive: true,
-    }).catch(() => {
-      // Never break user flows if CAPI endpoint is unreachable or blocked.
-    });
+    })
+      .then((res) => {
+        if (allowRetry && res.status >= 500 && !isPropertyRejected()) {
+          window.setTimeout(() => {
+            sendCapiEvent(eventName, eventId, false);
+          }, CAPI_RETRY_DELAY_MS);
+        }
+      })
+      .catch(() => {
+        if (allowRetry && !isPropertyRejected()) {
+          window.setTimeout(() => {
+            sendCapiEvent(eventName, eventId, false);
+          }, CAPI_RETRY_DELAY_MS);
+        }
+      });
   } catch {
     // Keep all user flows functional even if network requests are blocked.
   }
 }
 
 /**
- * Fires each custom MAG_ event at most once per page load across both
- * Meta Pixel (browser) and Conversions API (server) with identical eventName
- * and eventId for deduplication.
- * Brochure 50% and Brochure 100% are additionally persisted per tab session
- * via sessionStorage so accidental refreshes never generate duplicates.
- * Immediately blocked if the visitor has rejected the property.
+ * Centralized session-based event dispatcher for all seven MAG_ custom events.
+ * Checks persistent sessionStorage BEFORE dispatching to either Meta Pixel or CAPI,
+ * locks the status + eventId immediately BEFORE dispatch to block simultaneous
+ * duplicates, and reuses the original eventId on any transient retry.
+ * Never clears or resets any sessionStorage key during page load or navigation.
  */
 export function trackMagEventOnce(eventName: MagCustomEvent): void {
   if (typeof window === 'undefined' || isPropertyRejected()) {
     return;
   }
 
-  const windowFired = getFiredSet();
+  // Always check persistent sessionStorage first, backed by in-memory guard
+  // for same-tick concurrent calls or restricted storage modes.
   if (
+    isSessionEventFired(eventName) ||
     localFiredEvents.has(eventName) ||
-    windowFired.has(eventName) ||
-    isSessionEventFired(eventName)
+    getFiredSet().has(eventName)
   ) {
     return;
   }
 
-  const eventId = generateEventId(eventName);
-  localFiredEvents.add(eventName);
-  windowFired.add(eventName);
-  markSessionEventFired(eventName);
-  getEventIdMap()[eventName] = eventId;
+  // Generate or retrieve persistent eventId and lock sessionStorage BEFORE dispatch.
+  const eventId = getOrCreatePersistedEventId(eventName);
+  persistEventLock(eventName, eventId);
 
   try {
     if (typeof window.fbq === 'function') {
@@ -163,7 +221,7 @@ export function trackMagEventOnce(eventName: MagCustomEvent): void {
     // Keep all user flows functional even if Meta Pixel is blocked.
   }
 
-  sendCapiEvent(eventName, eventId);
+  sendCapiEvent(eventName, eventId, true);
 
   if (PROPERTY_INTEREST_TRIGGERS.has(eventName)) {
     trackMagEventOnce('MAG_PropertyInterest');
