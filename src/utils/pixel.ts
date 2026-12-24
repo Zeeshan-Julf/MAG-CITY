@@ -37,6 +37,9 @@ const SESSION_EVENT_ID_KEYS: Record<MagCustomEvent, string> = {
 };
 
 const CAPI_RETRY_DELAY_MS = 1_500;
+const FBP_WAIT_TIMEOUT_MS = 1_200;
+const FBP_POLL_INTERVAL_MS = 100;
+const SESSION_FBC_KEY = 'mag_meta_fbc';
 const DIRECT_CAPI_ENABLED = true;
 
 declare global {
@@ -49,6 +52,11 @@ declare global {
 }
 
 const localFiredEvents = new Set<MagCustomEvent>();
+let inMemoryFbc: string | undefined;
+
+const FBCLID_PATTERN = /^[A-Za-z0-9._-]+$/;
+const FBC_PATTERN = /^fb\.\d+\.\d+\.[A-Za-z0-9._-]+$/;
+const FBP_PATTERN = /^fb\.\d+\.\d+\.\d+$/;
 
 export function isSessionEventFired(eventName: MagCustomEvent): boolean {
   if (typeof window === 'undefined') {
@@ -146,6 +154,174 @@ function getCookieValue(name: string): string | undefined {
   return undefined;
 }
 
+function isValidFbc(value: string | undefined): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 512 &&
+    FBC_PATTERN.test(value)
+  );
+}
+
+function isValidFbp(value: string | undefined): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 256 &&
+    FBP_PATTERN.test(value)
+  );
+}
+
+function getValidFbpCookie(): string | undefined {
+  const raw = getCookieValue('_fbp')?.trim();
+  return isValidFbp(raw) ? raw : undefined;
+}
+
+function getValidFbcCookie(): string | undefined {
+  const raw = getCookieValue('_fbc')?.trim();
+  return isValidFbc(raw) ? raw : undefined;
+}
+
+function readPersistedFbc(): string | undefined {
+  if (isValidFbc(inMemoryFbc)) {
+    return inMemoryFbc;
+  }
+  try {
+    const stored = window.sessionStorage.getItem(SESSION_FBC_KEY)?.trim();
+    if (isValidFbc(stored)) {
+      inMemoryFbc = stored;
+      return stored;
+    }
+  } catch {
+    // Ignore storage access errors in restricted browsing modes.
+  }
+  return undefined;
+}
+
+function persistFbc(fbc: string): void {
+  inMemoryFbc = fbc;
+  try {
+    window.sessionStorage.setItem(SESSION_FBC_KEY, fbc);
+  } catch {
+    // In-memory value still preserves fbc for this page load.
+  }
+}
+
+function extractFbclidFromUrl(urlStr: string): string | undefined {
+  try {
+    const url = new URL(urlStr);
+    const raw = url.searchParams.get('fbclid')?.trim();
+    if (!raw || raw.length > 512 || !FBCLID_PATTERN.test(raw)) {
+      return undefined;
+    }
+    return raw;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Returns a genuine _fbc value from cookie, sessionStorage, or a real fbclid
+ * query parameter formatted per Meta's spec: fb.1.<timestamp_ms>.<fbclid>.
+ * Never fabricates click IDs or persists anything after rejection.
+ */
+function getOrCaptureFbc(sourceUrl?: string): string | undefined {
+  if (typeof window === 'undefined' || isPropertyRejected()) {
+    return undefined;
+  }
+
+  const cookieFbc = getValidFbcCookie();
+  const storedFbc = readPersistedFbc();
+  const fbclid = extractFbclidFromUrl(sourceUrl ?? window.location.href);
+
+  if (fbclid) {
+    const suffix = `.${fbclid}`;
+    if (cookieFbc && cookieFbc.endsWith(suffix)) {
+      persistFbc(cookieFbc);
+      return cookieFbc;
+    }
+    if (storedFbc && storedFbc.endsWith(suffix)) {
+      return storedFbc;
+    }
+    const createdFbc = `fb.1.${Date.now()}.${fbclid}`;
+    persistFbc(createdFbc);
+    return createdFbc;
+  }
+
+  if (cookieFbc) {
+    persistFbc(cookieFbc);
+    return cookieFbc;
+  }
+
+  return storedFbc;
+}
+
+if (typeof window !== 'undefined' && !isPropertyRejected()) {
+  getOrCaptureFbc();
+}
+
+function dispatchCapiRequest(
+  eventName: MagCustomEvent,
+  eventId: string,
+  eventTime: number,
+  eventSourceUrl: string,
+  fbc: string | undefined,
+  allowRetry: boolean
+): void {
+  try {
+    if (typeof fetch !== 'function' || isPropertyRejected()) {
+      return;
+    }
+    const fbp = getValidFbpCookie();
+    const resolvedFbc = getValidFbcCookie() ?? fbc ?? readPersistedFbc();
+    const payload = {
+      eventName,
+      eventId,
+      eventTime,
+      eventSourceUrl,
+      fbp,
+      fbc: resolvedFbc,
+    };
+    void fetch('/api/meta-capi', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      credentials: 'same-origin',
+      body: JSON.stringify(payload),
+      keepalive: true,
+    })
+      .then((res) => {
+        if (allowRetry && res.status >= 500 && !isPropertyRejected()) {
+          window.setTimeout(() => {
+            dispatchCapiRequest(
+              eventName,
+              eventId,
+              eventTime,
+              eventSourceUrl,
+              resolvedFbc,
+              false
+            );
+          }, CAPI_RETRY_DELAY_MS);
+        }
+      })
+      .catch(() => {
+        if (allowRetry && !isPropertyRejected()) {
+          window.setTimeout(() => {
+            dispatchCapiRequest(
+              eventName,
+              eventId,
+              eventTime,
+              eventSourceUrl,
+              resolvedFbc,
+              false
+            );
+          }, CAPI_RETRY_DELAY_MS);
+        }
+      });
+  } catch {
+    // Keep all user flows functional even if network requests are blocked.
+  }
+}
+
 function sendCapiEvent(
   eventName: MagCustomEvent,
   eventId: string,
@@ -154,41 +330,49 @@ function sendCapiEvent(
   if (!DIRECT_CAPI_ENABLED) {
     return;
   }
-  try {
-    if (typeof fetch !== 'function' || isPropertyRejected()) {
-      return;
-    }
-    const payload = {
+  if (typeof fetch !== 'function' || isPropertyRejected()) {
+    return;
+  }
+
+  const eventTime = Math.floor(Date.now() / 1000);
+  const eventSourceUrl = window.location.href;
+  const fbc = getOrCaptureFbc(eventSourceUrl);
+
+  // If _fbp is already available or this is an interactive event (such as
+  // WhatsApp/Call redirect), dispatch immediately with zero added delay.
+  if (eventName !== 'MAG_PageView' || getValidFbpCookie()) {
+    dispatchCapiRequest(
       eventName,
       eventId,
-      eventTime: Math.floor(Date.now() / 1000),
-      eventSourceUrl: window.location.href,
-      fbp: getCookieValue('_fbp'),
-      fbc: getCookieValue('_fbc'),
-    };
-    void fetch('/api/meta-capi', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(payload),
-      keepalive: true,
-    })
-      .then((res) => {
-        if (allowRetry && res.status >= 500 && !isPropertyRejected()) {
-          window.setTimeout(() => {
-            sendCapiEvent(eventName, eventId, false);
-          }, CAPI_RETRY_DELAY_MS);
-        }
-      })
-      .catch(() => {
-        if (allowRetry && !isPropertyRejected()) {
-          window.setTimeout(() => {
-            sendCapiEvent(eventName, eventId, false);
-          }, CAPI_RETRY_DELAY_MS);
-        }
-      });
-  } catch {
-    // Keep all user flows functional even if network requests are blocked.
+      eventTime,
+      eventSourceUrl,
+      fbc,
+      allowRetry
+    );
+    return;
   }
+
+  // Bounded short wait for async fbevents.js to populate _fbp on MAG_PageView.
+  // Never suppresses or indefinitely delays MAG_PageView.
+  const deadline = Date.now() + FBP_WAIT_TIMEOUT_MS;
+  const waitForFbp = () => {
+    if (isPropertyRejected()) {
+      return;
+    }
+    if (getValidFbpCookie() || Date.now() >= deadline) {
+      dispatchCapiRequest(
+        eventName,
+        eventId,
+        eventTime,
+        eventSourceUrl,
+        fbc,
+        allowRetry
+      );
+      return;
+    }
+    window.setTimeout(waitForFbp, FBP_POLL_INTERVAL_MS);
+  };
+  window.setTimeout(waitForFbp, FBP_POLL_INTERVAL_MS);
 }
 
 /**

@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
+import {isIP} from 'node:net';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -66,15 +67,163 @@ function looksLikeValidMetaToken(token: string): boolean {
   return token.startsWith('EAA') && /^[A-Za-z0-9_-]+$/.test(token);
 }
 
+const FBCLID_PATTERN = /^[A-Za-z0-9._-]+$/;
+const FBC_PATTERN = /^fb\.\d+\.\d+\.[A-Za-z0-9._-]+$/;
+const FBP_PATTERN = /^fb\.\d+\.\d+\.\d+$/;
+
+function parseCookieHeader(
+  cookieHeader: string | undefined,
+  name: string
+): string | undefined {
+  if (!cookieHeader) {
+    return undefined;
+  }
+  const prefix = `${name}=`;
+  const parts = cookieHeader.split(';');
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i].trim();
+    if (part.startsWith(prefix)) {
+      const rawValue = part.slice(prefix.length).trim();
+      try {
+        return decodeURIComponent(rawValue);
+      } catch {
+        return rawValue;
+      }
+    }
+  }
+  return undefined;
+}
+
+function isValidFbp(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 256 &&
+    FBP_PATTERN.test(value)
+  );
+}
+
+function isValidFbc(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 512 &&
+    FBC_PATTERN.test(value)
+  );
+}
+
+function deriveFbcFromUrl(
+  urlStr: string | undefined,
+  eventTimeSec: number
+): string | undefined {
+  if (!urlStr) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(urlStr);
+    const fbclid = parsed.searchParams.get('fbclid')?.trim();
+    if (!fbclid || fbclid.length > 512 || !FBCLID_PATTERN.test(fbclid)) {
+      return undefined;
+    }
+    return `fb.1.${eventTimeSec * 1000}.${fbclid}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeAndValidatePublicIp(
+  raw: string | undefined
+): string | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  let candidate = raw.trim();
+  if (!candidate) {
+    return undefined;
+  }
+  // Strip IPv6 brackets if present (e.g. [2001:db8::1]).
+  if (candidate.startsWith('[') && candidate.endsWith(']')) {
+    candidate = candidate.slice(1, -1).trim();
+  }
+  // Strip IPv4-mapped IPv6 prefix (e.g. ::ffff:94.200.10.5 -> 94.200.10.5).
+  if (/^::ffff:/i.test(candidate)) {
+    const mapped = candidate.slice(7);
+    if (isIP(mapped) === 4) {
+      candidate = mapped;
+    }
+  }
+
+  const family = isIP(candidate);
+  if (family === 4) {
+    const octets = candidate.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((n) => Number.isNaN(n))) {
+      return undefined;
+    }
+    const [a, b, c] = octets;
+    // Reject unspecified, private RFC1918, CGNAT, loopback, link-local,
+    // documentation TEST-NETs, multicast, and reserved ranges.
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+      (a === 192 && b === 168) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113) ||
+      a >= 224
+    ) {
+      return undefined;
+    }
+    return candidate;
+  }
+
+  if (family === 6) {
+    const lower = candidate.toLowerCase();
+    // Reject unspecified, loopback, unique local (fc00::/7), link-local (fe80::/10),
+    // and multicast (ff00::/8) addresses.
+    if (
+      lower === '::' ||
+      lower === '::1' ||
+      /^0+:0+:0+:0+:0+:0+:0+:[01]$/.test(lower) ||
+      /^f[cd]/i.test(lower) ||
+      /^fe[89ab]/i.test(lower) ||
+      /^ff/i.test(lower)
+    ) {
+      return undefined;
+    }
+    return candidate;
+  }
+
+  return undefined;
+}
+
 function getClientIp(req: express.Request): string | undefined {
+  // Check trusted deployment proxy header x-forwarded-for from right to left so
+  // client-spoofed leading entries are ignored while internal private proxy hops
+  // are skipped.
   const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim().length > 0) {
-    return forwarded.split(',')[0].trim();
+  const forwardedRaw = Array.isArray(forwarded) ? forwarded.join(',') : forwarded;
+  if (typeof forwardedRaw === 'string' && forwardedRaw.trim().length > 0) {
+    const parts = forwardedRaw.split(',');
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const publicIp = normalizeAndValidatePublicIp(parts[i]);
+      if (publicIp) {
+        return publicIp;
+      }
+    }
   }
-  if (Array.isArray(forwarded) && forwarded.length > 0) {
-    return forwarded[0].trim();
+
+  const realIpHeader = req.headers['x-real-ip'];
+  const realIpRaw = Array.isArray(realIpHeader) ? realIpHeader[0] : realIpHeader;
+  const realIp = normalizeAndValidatePublicIp(realIpRaw);
+  if (realIp) {
+    return realIp;
   }
-  return req.socket.remoteAddress ?? undefined;
+
+  return normalizeAndValidatePublicIp(req.socket.remoteAddress);
 }
 
 async function createServer() {
@@ -172,11 +321,26 @@ async function createServer() {
     if (typeof ua === 'string' && ua.trim().length > 0) {
       userData.client_user_agent = ua;
     }
-    if (typeof body?.fbp === 'string' && body.fbp.trim().length > 0) {
-      userData.fbp = body.fbp.trim().slice(0, 256);
+    const bodyFbp = typeof body?.fbp === 'string' ? body.fbp.trim() : undefined;
+    const cookieFbp = parseCookieHeader(req.headers.cookie, '_fbp')?.trim();
+    const resolvedFbp = isValidFbp(bodyFbp)
+      ? bodyFbp
+      : isValidFbp(cookieFbp)
+        ? cookieFbp
+        : undefined;
+    if (resolvedFbp) {
+      userData.fbp = resolvedFbp;
     }
-    if (typeof body?.fbc === 'string' && body.fbc.trim().length > 0) {
-      userData.fbc = body.fbc.trim().slice(0, 256);
+
+    const bodyFbc = typeof body?.fbc === 'string' ? body.fbc.trim() : undefined;
+    const cookieFbc = parseCookieHeader(req.headers.cookie, '_fbc')?.trim();
+    const resolvedFbc = isValidFbc(bodyFbc)
+      ? bodyFbc
+      : isValidFbc(cookieFbc)
+        ? cookieFbc
+        : deriveFbcFromUrl(eventSourceUrl, eventTime);
+    if (resolvedFbc) {
+      userData.fbc = resolvedFbc;
     }
 
     const payload: Record<string, unknown> = {
