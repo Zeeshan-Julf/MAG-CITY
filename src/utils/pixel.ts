@@ -37,6 +37,7 @@ const SESSION_EVENT_ID_KEYS: Record<MagCustomEvent, string> = {
 };
 
 const CAPI_RETRY_DELAY_MS = 1_500;
+const DIRECT_CAPI_ENABLED = false;
 
 declare global {
   interface Window {
@@ -150,6 +151,9 @@ function sendCapiEvent(
   eventId: string,
   allowRetry: boolean
 ): void {
+  if (!DIRECT_CAPI_ENABLED) {
+    return;
+  }
   try {
     if (typeof fetch !== 'function' || isPropertyRejected()) {
       return;
