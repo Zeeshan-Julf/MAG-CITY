@@ -36,6 +36,35 @@ function markCompletedEvent(key: string): void {
   completedEvents.add(key);
 }
 
+let invalidTokenWarningLogged = false;
+let invalidTokenRejectedByMeta = false;
+
+function normalizeAccessToken(raw: string | undefined): string {
+  if (!raw) {
+    return '';
+  }
+  let token = raw.trim();
+  if (
+    (token.startsWith('"') && token.endsWith('"')) ||
+    (token.startsWith("'") && token.endsWith("'"))
+  ) {
+    token = token.slice(1, -1).trim();
+  }
+  token = token.replace(/^Bearer\s+/i, '');
+  token = token.replace(/\s+/g, '');
+  return token;
+}
+
+function looksLikeValidMetaToken(token: string): boolean {
+  if (!token || token.length < 40) {
+    return false;
+  }
+  if (/^(MY_|YOUR_|PLACEHOLDER|REPLACE)/i.test(token)) {
+    return false;
+  }
+  return token.startsWith('EAA') && /^[A-Za-z0-9_-]+$/.test(token);
+}
+
 function getClientIp(req: express.Request): string | undefined {
   const forwarded = req.headers['x-forwarded-for'];
   if (typeof forwarded === 'string' && forwarded.trim().length > 0) {
@@ -74,7 +103,7 @@ async function createServer() {
       return;
     }
 
-    const accessToken = process.env.META_CAPI_ACCESS_TOKEN?.trim();
+    const accessToken = normalizeAccessToken(process.env.META_CAPI_ACCESS_TOKEN);
     const pixelId = process.env.META_PIXEL_ID?.trim() || DEFAULT_PIXEL_ID;
     const testEventCode = process.env.META_TEST_EVENT_CODE?.trim();
 
@@ -84,6 +113,22 @@ async function createServer() {
         ok: false,
         skipped: true,
         reason: 'META_CAPI_ACCESS_TOKEN is not configured on the server',
+      });
+      return;
+    }
+
+    if (invalidTokenRejectedByMeta || !looksLikeValidMetaToken(accessToken)) {
+      markCompletedEvent(dedupeKey);
+      if (!invalidTokenWarningLogged) {
+        invalidTokenWarningLogged = true;
+        console.warn(
+          '[meta-capi] Skipping server-side CAPI delivery: META_CAPI_ACCESS_TOKEN is invalid or placeholder. Set a valid Meta Conversions API token (starting with "EAA") in Secrets.'
+        );
+      }
+      res.status(202).json({
+        ok: false,
+        skipped: true,
+        reason: 'META_CAPI_ACCESS_TOKEN is invalid; browser Pixel tracking remains active',
       });
       return;
     }
@@ -126,6 +171,7 @@ async function createServer() {
     }
 
     const payload: Record<string, unknown> = {
+      access_token: accessToken,
       data: [
         {
           event_name: eventName,
@@ -146,7 +192,7 @@ async function createServer() {
       const response = await fetch(
         `https://graph.facebook.com/v21.0/${encodeURIComponent(
           pixelId
-        )}/events?access_token=${encodeURIComponent(accessToken)}`,
+        )}/events`,
         {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
@@ -156,8 +202,29 @@ async function createServer() {
 
       if (!response.ok) {
         const text = await response.text().catch(() => '');
+        const isClientError = response.status >= 400 && response.status < 500;
+        if (isClientError) {
+          markCompletedEvent(dedupeKey);
+        }
+        if (text.includes('"code":190')) {
+          invalidTokenRejectedByMeta = true;
+          if (!invalidTokenWarningLogged) {
+            invalidTokenWarningLogged = true;
+            console.warn(
+              '[meta-capi] META_CAPI_ACCESS_TOKEN was rejected by Meta (OAuth error 190). Replace it in Secrets with a valid Conversions API token.'
+            );
+          }
+          res.status(202).json({
+            ok: false,
+            skipped: true,
+            reason: 'META_CAPI_ACCESS_TOKEN rejected by Meta (OAuth error 190)',
+          });
+          return;
+        }
         console.error('[meta-capi] Graph API error:', response.status, text);
-        res.status(502).json({ok: false, status: response.status});
+        res
+          .status(isClientError ? response.status : 502)
+          .json({ok: false, status: response.status});
         return;
       }
 

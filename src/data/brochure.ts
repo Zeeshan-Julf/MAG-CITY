@@ -7,7 +7,7 @@ export interface BrochurePage {
   id?: string;
 }
 
-export const WHATSAPP_NUMBER = '971556401662';
+export const WHATSAPP_NUMBER = '971522989241';
 export const PHONE_LINK = 'tel:+971556401662';
 export const WHATSAPP_PREFILLED_MESSAGE =
   "Hi, I'm interested in this studio in MAG City, Meydan. May I know if it's still available?";
@@ -182,10 +182,10 @@ export const BROCHURE_PAGES: BrochurePage[] = [
   },
   {
     number: 24,
-    src: '/assets/aistudio/MAG_Cost_Breakdown_WEBP_2fd23ba1.webp',
+    src: '/assets/aistudio/MAG_Cost_Breakdown_Better_a1d1e243.webp',
     width: 1536,
     height: 1024,
-    alt: 'Cost Breakdown — Yearly Rent AED 55,000, DEWA Deposit AED 2,155, Security Deposit AED 5,500, Agency Commission AED 3,000 + 5% VAT',
+    alt: 'Cost Breakdown — Yearly Rent AED 55,000, DEWA Deposit AED 2,155, Security Deposit AED 5,500, Agency Commission AED 3,000 + 5% VAT. Agency commission negotiable for serious tenants only.',
     id: COST_BREAKDOWN_ID,
   },
   {
