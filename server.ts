@@ -18,7 +18,7 @@ const ALLOWED_EVENTS = new Set([
 ]);
 
 const DEFAULT_PIXEL_ID = '29159766070361419';
-const DIRECT_CAPI_ENABLED = false;
+const DIRECT_CAPI_ENABLED = true;
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 

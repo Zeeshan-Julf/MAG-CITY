@@ -37,7 +37,7 @@ const SESSION_EVENT_ID_KEYS: Record<MagCustomEvent, string> = {
 };
 
 const CAPI_RETRY_DELAY_MS = 1_500;
-const DIRECT_CAPI_ENABLED = false;
+const DIRECT_CAPI_ENABLED = true;
 
 declare global {
   interface Window {
