@@ -126,6 +126,7 @@ export default function App() {
   }, []);
 
   const handleRejectProperty = useCallback(() => {
+    trackMagEventOnce('Unqualifed_mag');
     markPropertyRejected();
     setPendingContact(null);
     setIsRejected(true);

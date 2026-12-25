@@ -7,7 +7,8 @@ export type MagCustomEvent =
   | 'MAG_ViewChargesClick'
   | 'MAG_WhatsAppConfirm'
   | 'MAG_CallNow'
-  | 'MAG_PropertyInterest';
+  | 'MAG_PropertyInterest'
+  | 'Unqualifed_mag';
 
 const PROPERTY_INTEREST_TRIGGERS = new Set<MagCustomEvent>([
   'MAG_ViewChargesClick',
@@ -24,6 +25,7 @@ const SESSION_FIRED_KEYS: Record<MagCustomEvent, string> = {
   MAG_WhatsAppConfirm: 'mag_event_fired_MAG_WhatsAppConfirm',
   MAG_CallNow: 'mag_event_fired_MAG_CallNow',
   MAG_PropertyInterest: 'mag_event_fired_MAG_PropertyInterest',
+  Unqualifed_mag: 'mag_event_fired_Unqualifed_mag',
 };
 
 const SESSION_EVENT_ID_KEYS: Record<MagCustomEvent, string> = {
@@ -34,13 +36,14 @@ const SESSION_EVENT_ID_KEYS: Record<MagCustomEvent, string> = {
   MAG_WhatsAppConfirm: 'mag_event_id_MAG_WhatsAppConfirm',
   MAG_CallNow: 'mag_event_id_MAG_CallNow',
   MAG_PropertyInterest: 'mag_event_id_MAG_PropertyInterest',
+  Unqualifed_mag: 'mag_event_id_Unqualifed_mag',
 };
 
 const CAPI_RETRY_DELAY_MS = 1_500;
 const FBP_WAIT_TIMEOUT_MS = 1_200;
 const FBP_POLL_INTERVAL_MS = 100;
 const SESSION_FBC_KEY = 'mag_meta_fbc';
-const DIRECT_CAPI_ENABLED = true;
+const DIRECT_CAPI_ENABLED = false;
 
 declare global {
   interface Window {
